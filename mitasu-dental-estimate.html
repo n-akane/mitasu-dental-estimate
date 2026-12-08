@@ -574,6 +574,10 @@ let loanDownMode = 'none';   // none | custom
 let loanDownCustom = 0;
 let loanOnQuote = true;
 
+// ホワイトニングはデンタルローンの対象外（カテゴリ「ホワイトニング」の項目と、名前に「ホワイトニング」を含む自由入力）
+const LOAN_EXCLUDE_IDS = (CATEGORIES.find(c => c.id === 'whitening') || { items: [] }).items.map(i => i.id);
+function isLoanExcluded(item) { return LOAN_EXCLUDE_IDS.includes(item.id) || /ホワイトニング/.test(item.name || ''); }
+
 function calcLoan(principal, n) {
   if (principal <= 0) return { n, monthly: 0, last: 0, fee: 0, total: 0, ok: false };
   const r = LOAN.aprBp / 120000;
@@ -587,8 +591,8 @@ function calcLoan(principal, n) {
   return { n, monthly, last, fee, total: principal + fee, ok };
 }
 function getLoanSummary(items) {
-  let base = 0;
-  for (const it of items) base += it.price * it.qty;
+  let base = 0, excluded = 0;
+  for (const it of items) { const v = it.price * it.qty; if (isLoanExcluded(it)) excluded += v; else base += v; }
   const down = loanDownMode === 'custom' ? Math.min(Math.max(0, loanDownCustom), base) : 0;
   const principal = Math.max(0, base - down);
   const plans = LOAN.counts.map(n => calcLoan(principal, n));
@@ -600,7 +604,7 @@ function getLoanSummary(items) {
   const manual = loanCount ? (okPlans.find(p => p.n === loanCount) || null) : null;
   const sel = manual || autoPlan;
   const overMax = principal > LOAN.maxAmount;
-  return { base, down, principal, plans, sel, isAuto: !manual, withinBudget, overMax, eligible: principal >= LOAN.minAmount && !overMax };
+  return { base, excluded, down, principal, plans, sel, isAuto: !manual, withinBudget, overMax, eligible: principal >= LOAN.minAmount && !overMax };
 }
 // 医療費控除の還付を差し引いた「実質の月々」（目安）
 function loanNetMonthly(plan, refund) { return Math.max(0, Math.round((plan.total - refund.totalRefund) / plan.n)); }
@@ -627,14 +631,14 @@ function getPlanLoanDiff() {
   const commons = LOAN.counts.filter(n => n <= target && ps.every(x => x.s.plans.find(p => p.n === n).ok));
   if (commons.length === 0) return null;
   const n = commons[commons.length - 1];
-  const rows = ps.map(x => ({ plan: x.plan, principal: x.s.principal, monthly: x.s.plans.find(p => p.n === n).monthly }));
+  const rows = ps.map(x => ({ plan: x.plan, principal: x.s.principal, excluded: x.s.excluded, monthly: x.s.plans.find(p => p.n === n).monthly }));
   const pairs = [];
   for (let i = 1; i < rows.length; i++) {
     const a = rows[i - 1], b = rows[i];
     if (b.principal > a.principal) pairs.push({ from: a, to: b, dTotal: b.principal - a.principal, dMonthly: b.monthly - a.monthly });
   }
   if (pairs.length === 0) return null;
-  return { n, rows, pairs, all: rows.length === PLANS.length };
+  return { n, rows, pairs, all: rows.length === PLANS.length, diffLabel: rows.some(r => r.excluded > 0) ? 'ローン対象額の差' : '総額の差' };
 }
 function buildPlanDiffBox() {
   if (!loanOnQuote) return '';
@@ -645,7 +649,7 @@ function buildPlanDiffBox() {
   d.pairs.forEach(p => {
     h += `<div class="plan-diff-row">
       <div class="l">${p.from.plan.icon} ${p.from.plan.label} → ${p.to.plan.icon} ${p.to.plan.label}<span>月々 ¥${fmt(p.from.monthly)} → ¥${fmt(p.to.monthly)}</span></div>
-      <div class="r"><b>月々 ＋¥${fmt(p.dMonthly)}</b><span>1日あたり 約＋¥${fmt(Math.round(p.dMonthly / 30))}　／　総額の差 ¥${fmt(p.dTotal)}</span></div>
+      <div class="r"><b>月々 ＋¥${fmt(p.dMonthly)}</b><span>1日あたり 約＋¥${fmt(Math.round(p.dMonthly / 30))}　／　${d.diffLabel} ¥${fmt(p.dTotal)}</span></div>
     </div>`;
   });
   h += `</div>`;
@@ -1041,6 +1045,7 @@ function buildCompareTable() {
   }
 
   h += '</tbody></table>';
+  if (loanOnQuote && PLANS.some(plan => getLoanSummary(planItems[plan.id]).excluded > 0)) h += `<div style="font-size:11px;color:#9f3657;margin:-10px 0 12px">※ ホワイトニングはデンタルローンの対象外のため、月々の目安には含めていません。</div>`;
   h += buildPlanDiffBox();
   return h;
 }
@@ -1232,7 +1237,7 @@ function render() {
     q += `<div class="loan-card">
       <div class="loan-title">💳 お支払い方法の例（デンタルローン・実質年率${LOAN_APR_LABEL}）</div>
       ${loan.down > 0 ? `<div class="row" style="font-size:13px"><span>頭金</span><span>¥${fmt(loan.down)}</span></div>` : ''}
-      <div class="row" style="font-size:13px"><span>ローンご利用額</span><span>¥${fmt(loan.principal)}</span></div>
+      <div class="row" style="font-size:13px"><span>ローンご利用額${loan.excluded > 0 ? '<span style="font-size:11px;color:#64748b">（ホワイトニング ¥' + fmt(loan.excluded) + ' は対象外）</span>' : ''}</span><span>¥${fmt(loan.principal)}</span></div>
       <div style="text-align:center;margin:8px 0 2px;font-size:13px;color:#9f3657">${loanPlan.n}回払い　月々</div>
       <div style="text-align:center" class="loan-big">¥${fmt(loanPlan.monthly)}</div>
       <div class="loan-detail" style="text-align:center">
@@ -1360,7 +1365,8 @@ function renderLoanTab(loan, loanPlan, refund, items) {
   h += `<div class="loan-card">
     <div class="loan-title">💳 ${LOAN.company} デンタルローン（実質年率${LOAN_APR_LABEL}）${planInfo ? '　' + planInfo.icon + ' ' + planInfo.label : ''}</div>
     <div style="display:flex;flex-direction:column;gap:3px;font-size:14px">
-      <div class="row"><span>治療費（税込）</span><span style="font-weight:600">¥${fmt(loan.base)}</span></div>
+      <div class="row"><span>ローン対象の治療費（税込）</span><span style="font-weight:600">¥${fmt(loan.base)}</span></div>
+      ${loan.excluded > 0 ? `<div class="row" style="color:#64748b;font-size:13px"><span>ホワイトニング（ローン対象外）</span><span>¥${fmt(loan.excluded)}</span></div>` : ''}
       <div class="row"><span>− 頭金</span><span>¥${fmt(loan.down)}</span></div>
       <div class="row" style="border-top:2px solid #f4a3b4;padding-top:6px;margin-top:4px"><span style="font-weight:700;color:#9f3657">ローンご利用額（残金）</span><span style="font-weight:700;font-size:18px;color:#c2416a">¥${fmt(loan.principal)}</span></div>
     </div>
@@ -1369,8 +1375,10 @@ function renderLoanTab(loan, loanPlan, refund, items) {
 
   if (items.length > 0 && loan.overMax) {
     h += `<div class="loan-warn">ローンご利用額が上限の${fmt(LOAN.maxAmount / 10000)}万円を超えています。頭金を入れて、ご利用額を${fmt(LOAN.maxAmount / 10000)}万円以下にしてください。</div>`;
+  } else if (items.length > 0 && loan.base === 0 && loan.excluded > 0) {
+    h += `<div class="loan-warn">ホワイトニングはデンタルローンの対象外のため、ご利用いただけません。</div>`;
   } else if (items.length > 0 && loan.principal < LOAN.minAmount) {
-    h += `<div class="loan-warn">ローンご利用額が3万円（税込）未満のため、デンタルローンはご利用いただけません。</div>`;
+    h += `<div class="loan-warn">ローンご利用額が3万円（税込）未満のため、デンタルローンはご利用いただけません。${loan.excluded > 0 ? '（ホワイトニングは対象外のため、金額に含めていません）' : ''}</div>`;
   }
 
   // 頭金
@@ -1460,6 +1468,7 @@ function renderLoanTab(loan, loanPlan, refund, items) {
     ※ ${LOAN.company}のデンタルローン（実質年率${LOAN_APR_LABEL}・期間中固定）をもとにした目安です。正式な金額はお申込み時の支払計算書でご確認ください。<br>
     ※ 最終回のお支払い額は、端数の調整で数円〜数十円変わります。<br>
     ※ ご利用条件：税込3万円以上${fmt(LOAN.maxAmount / 10000)}万円まで／月々3,000円以上／最長${LOAN_MAX_COUNT}回／審査があります。<br>
+    ※ ホワイトニングはデンタルローンの対象外です。<br>
     ※ 医療費控除は、${LOAN.company}が医院に立替払いをした年（ローン契約の年）の分として申告できます。分割手数料は医療費控除の対象外です。</div>`;
   return h;
 }
@@ -1518,7 +1527,7 @@ function renderPrintView(total, count, refund, loan, loanPlan) {
     const parts = [];
     if (loan.down > 0) parts.push('頭金 ¥' + fmt(loan.down));
     parts.push('ご利用額 ¥' + fmt(loan.principal), '最終回 ¥' + fmt(loanPlan.last), '分割手数料 ¥' + fmt(loanPlan.fee), 'お支払総額 ¥' + fmt(loanPlan.total));
-    loanBox = `<div class="pe-loan"><h3>お支払い方法の例：デンタルローン（${LOAN.company}・実質年率${LOAN_APR_LABEL}）<span>※ 審査があります</span></h3>
+    loanBox = `<div class="pe-loan"><h3>お支払い方法の例：デンタルローン（${LOAN.company}・実質年率${LOAN_APR_LABEL}）<span>${loan.excluded > 0 ? '※ ホワイトニングは対象外　' : ''}※ 審査があります</span></h3>
       <div class="pe-loan-main">${loanPlan.n}回払い　月々 <b>¥${fmt(loanPlan.monthly)}</b></div>
       <div class="pe-loan-sub">${parts.join('　／　')}</div></div>`;
   }
@@ -1622,11 +1631,12 @@ function renderPrintViewCompare() {
 
   pe += '</tbody></table>';
 
+  if (loanOnQuote && PLANS.some(plan => getLoanSummary(planItems[plan.id]).excluded > 0)) pe += `<div style="font-size:8.5px;color:#9f3657;margin:-6px 0 6px">※ ホワイトニングはデンタルローンの対象外のため、月々の目安には含めていません。</div>`;
   const pd = loanOnQuote ? getPlanLoanDiff() : null;
   if (pd) {
     pe += `<div class="pe-diff"><h3>プランの差を「月々」で見ると（${pd.all ? '3プランとも' : 'どちらも'}同じ ${pd.n}回払いでそろえた場合）</h3>`;
     pd.pairs.forEach(p => {
-      pe += `<div class="pe-diff-row"><span>${p.from.plan.label} → ${p.to.plan.label}（月々 ¥${fmt(p.from.monthly)} → ¥${fmt(p.to.monthly)}）</span><span><b>月々 ＋¥${fmt(p.dMonthly)}</b>　総額の差 ¥${fmt(p.dTotal)}</span></div>`;
+      pe += `<div class="pe-diff-row"><span>${p.from.plan.label} → ${p.to.plan.label}（月々 ¥${fmt(p.from.monthly)} → ¥${fmt(p.to.monthly)}）</span><span><b>月々 ＋¥${fmt(p.dMonthly)}</b>　${pd.diffLabel} ¥${fmt(p.dTotal)}</span></div>`;
     });
     pe += `</div>`;
   }
